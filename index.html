@@ -1,7 +1,7 @@
 <!DOCTYPE html>
 <html lang="de"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="theme-color" content="#f2f2f7"><meta name="apple-mobile-web-app-capable" content="yes"><title>Rechnungs-Scanner</title>
+<meta name="theme-color" content="#f2f2f7"><meta name="apple-mobile-web-app-capable" content="yes"><link rel="manifest" href="manifest.webmanifest"><title>Rechnungs-Scanner</title>
 <style>
 :root{--bg:#f3f2ee;--card:#fff;--tx:#1b1c1a;--mut:#6f6e68;--ac:#17705c;--ac2:#e3f1ed;--acx:#fff;--bd:#e2e0d8;--err:#b3261e;--warn:#9a6700;--ok:#17705c;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#121413;--card:#1e211f;--tx:#eceae4;--mut:#9c9b94;--ac:#4cc3a4;--ac2:#1b2f2a;--acx:#08201a;--bd:#33362f;--err:#f2b8b5;--warn:#e8c26a;--ok:#4cc3a4;color-scheme:dark}}
@@ -73,6 +73,7 @@ input:focus,select:focus{outline:2px solid var(--ac);outline-offset:0}
 #live{display:none!important}
 input[type=date]{-webkit-appearance:none;appearance:none;min-height:46px;display:block;text-align:left}
 input[type=date]::-webkit-date-and-time-value{text-align:left;min-height:1.2em}
+textarea{width:100%;font:14px/1.4 ui-monospace,Menlo,monospace;border:0;background:var(--ac2);color:var(--tx);border-radius:12px;padding:12px;margin-top:8px}summary{cursor:pointer;color:var(--ac);font-weight:600}
 </style></head><body><main>
 <h1>📄 Rechnungs-Scanner</h1>
 <div class="stats"><div class="stat"><small>Offen</small><b id="s1">0</b></div><div class="stat"><small>Überfällig</small><b id="s2" style="color:var(--err)">0</b></div><div class="stat"><small>Bezahlt</small><b id="s3">0</b></div></div>
@@ -89,6 +90,7 @@ input[type=date]::-webkit-date-and-time-value{text-align:left;min-height:1.2em}
   </div>
   <div class="row" style="margin-top:8px"><button id="ocr" disabled>✨ Daten automatisch auslesen</button></div>
   <div id="msg"></div>
+  <details id="rawd" style="margin-top:10px"><summary>Erkannter Text (bearbeitbar)</summary><textarea id="raw" rows="9" placeholder="Hier erscheint der erkannte Text …"></textarea><button type="button" id="reparse" style="width:100%;margin-top:8px">↻ Felder aus Text übernehmen</button></details>
 </div>
 
 <form id="f" class="card" autocomplete="off">
@@ -154,7 +156,7 @@ function scale(src,max,q){return new Promise((res,rej)=>{const u=URL.createObjec
   i.onerror=()=>rej(new Error('Bild nicht lesbar'));i.src=u})}
 const toURL=b=>new Promise(r=>{const f=new FileReader();f.onload=()=>r(f.result);f.readAsDataURL(b)});
 async function setImg(b){
-  try{img=await scale(b,1600,.85);thumb=await toURL(await scale(b,760,.55));
+  try{img=await scale(b,2400,.9);thumb=await toURL(await scale(b,760,.55));
     $('prev').src=thumb;$('prev').style.display='block';$('ocr').disabled=false;$('ocr').className='pri';msg('Foto bereit – jetzt auslesen oder manuell ausfüllen.')}
   catch(e){msg(e.message||'Fehler',1)}
 }
@@ -255,7 +257,7 @@ async function setImg(b){
   msg('Foto wird geladen …');
   try{
     const buf=await b.arrayBuffer();const src=new Blob([buf],{type:b.type||'image/jpeg'});
-    try{img=await scale(src,1600,.85);thumb=await toURL(await scale(src,760,.55))}
+    try{img=await scale(src,2400,.9);thumb=await toURL(await scale(src,760,.55))}
     catch(x){img=src;thumb=src.size<2500000?await toURL(src):null}
     if(thumb){$('prev').src=thumb;$('prev').style.display='block'}
     $('ocr').disabled=false;$('ocr').className='pri';msg('Foto bereit – jetzt auslesen oder manuell ausfüllen.');
@@ -263,5 +265,49 @@ async function setImg(b){
 }
 $('file').onchange=async e=>{const f=e.target.files[0];if(!f)return;await setImg(f);try{e.target.value=''}catch(x){}};
 $('file2').onchange=async e=>{const f=e.target.files[0];if(!f)return;await setImg(f);try{e.target.value=''}catch(x){}};
+
+/* ===== Offline-OCR (Tesseract.js, lokal) ===== */
+const BASE=new URL('tess/',location.href).href;let wk=null;
+async function getWorker(){
+  if(wk)return wk;
+  if(typeof Tesseract==='undefined')throw new Error('OCR-Dateien fehlen (Ordner tess/). Workflow \u201eOCR-Dateien laden\u201c ausf\u00fchren.');
+  wk=await Tesseract.createWorker('deu',1,{workerPath:BASE+'worker.min.js',corePath:BASE.replace(/\/$/,''),langPath:BASE.replace(/\/$/,''),gzip:false,workerBlobURL:false,
+    logger:m=>{if(m.status==='recognizing text')msg('Text wird erkannt \u2026 '+Math.round(m.progress*100)+' %');else if(m.status)msg('OCR wird vorbereitet \u2026')}});
+  return wk}
+async function prep(blob){
+  const bm=await createImageBitmap(blob),c=document.createElement('canvas');c.width=bm.width;c.height=bm.height;
+  const x=c.getContext('2d');x.drawImage(bm,0,0);const d=x.getImageData(0,0,c.width,c.height),p=d.data;
+  for(let i=0;i<p.length;i+=4){let g=.299*p[i]+.587*p[i+1]+.114*p[i+2];g=(g-128)*1.5+128+25;g=g<0?0:g>255?255:g;p[i]=p[i+1]=p[i+2]=g}
+  x.putImageData(d,0,0);return c}
+const toN=s=>parseFloat(String(s).replace(/['\u2019\s]/g,'').replace(',','.'));
+const iso=(d,m,y)=>y+'-'+String(m).padStart(2,'0')+'-'+String(d).padStart(2,'0');
+function parse(t){
+  const o={},T=t.replace(/[ \t]+/g,' ');let m;
+  m=T.match(/Rechnung[\s\-]*(?:Nr|Nummer|No)\.?\s*[:.]?\s*([A-Z0-9][A-Z0-9\-\/]{2,})/i);if(m)o.no=m[1];
+  m=T.match(/Datum\s*:?\s*(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})/i)||T.match(/(\d{1,2})\.(\d{1,2})\.(20\d{2})/);if(m)o.date=iso(m[1],m[2],m[3]);
+  m=T.match(/F[\u00e4a]llig[^\d\n]{0,25}(\d{1,2})[.\/](\d{1,2})[.\/](\d{4})/i);
+  if(m)o.due=iso(m[1],m[2],m[3]);
+  else{m=T.match(/innert\s+(\d{1,3})\s+Tag/i);if(m&&o.date){const dt=new Date(o.date+'T12:00:00');dt.setDate(dt.getDate()+(+m[1]));o.due=dt.toISOString().slice(0,10)}}
+  o.cur=(/\bEUR\b|\u20ac/.test(T)&&!/CHF/.test(T))?'EUR':'CHF';
+  const A=/\d{1,3}(?:['\u2019 ]\d{3})*[.,]\d{2}\b/g,lines=T.split('\n');
+  let tot=[],all=[];lines.forEach(l=>{const a=(l.match(A)||[]).map(toN);all.push(...a);if(/total|gesamt|endbetrag|rechnungsbetrag/i.test(l))tot.push(...a)});
+  const pool=tot.length?tot:all;if(pool.length)o.gross=Math.max(...pool);
+  m=T.match(/(\d{1,2}[.,]\d{1,2})\s*%\s*(?:MwSt|MWST|USt)/i)||T.match(/(?:MwSt|MWST|USt)[^\d\n]{0,12}(\d{1,2}[.,]\d{1,2})\s*%/i);if(m)o.rate=toN(m[1]);
+  const v=lines.map(l=>l.trim()).find(l=>/\b(AG|GmbH|SA|S\u00e0rl|Sarl|KG)\b/.test(l)&&!/zahlbar|empf|konto/i.test(l));if(v)o.vendor=v.replace(/^[^A-Za-z\u00c4\u00d6\u00dc0-9]+/,'').slice(0,60);
+  return o}
+function apply(o){
+  ['vendor','no','date','due','cur'].forEach(k=>{if(o[k])$(k).value=o[k]});
+  if(o.rate)$('rate').value=o.rate;
+  if(o.gross){$('gross').value=fmt(o.gross);$('gross').oninput()}}
+$('ocr').onclick=async()=>{
+  if(!img)return;$('ocr').disabled=true;msg('OCR wird vorbereitet \u2026');
+  try{
+    const w=await getWorker(),c=await prep(img),r=await w.recognize(c);
+    $('raw').value=r.data.text.trim();$('rawd').open=true;apply(parse($('raw').value));
+    msg('Fertig \u2013 bitte Werte und Text pr\u00fcfen und korrigieren.');
+  }catch(e){msg('OCR fehlgeschlagen: '+((e&&e.message)||e),1)}
+  $('ocr').disabled=false};
+$('reparse').onclick=()=>{apply(parse($('raw').value));msg('Felder aus Text \u00fcbernommen.')};
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
 drawPos();stats();
 </script></body></html>
